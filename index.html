@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solitaire éclair</title>
+<meta name="claude:search" content="Un solitaire Klondike (patience, pioche une carte) jouable au clic, avec un solveur intégré qui termine la partie tout seul en quelques secondes. Tapis vert feutré, cartes dessinées en CSS, chrono et compteur de coups. Chaque donne proposée est garantie gagnable.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,800&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--felt:light-dark(#0f5a3c,#0a3826);--felt2:light-dark(#0b4a31,#072a1c);--ink:#f3efe4;--gold:#f2c14e;--red:#c3122f;--blk:#17191c;--w:min(92px,calc((min(100vw,980px) - 48px)/7.6))}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% 20%,var(--felt),var(--felt2) 75%);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+header{max-width:980px;margin:0 auto;padding:18px 16px 8px;display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;justify-content:space-between}
+h1{font:800 clamp(30px,5vw,44px)/1.05 Fraunces,Georgia,serif;margin:0;letter-spacing:-.01em}
+h1 span{color:var(--gold)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{font:600 16px Inter,sans-serif;min-height:44px;padding:0 18px;border-radius:999px;border:2px solid var(--gold);background:transparent;color:var(--ink);cursor:pointer}
+button.go{background:var(--gold);color:#1f1a08}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.stats{max-width:980px;margin:0 auto;padding:0 16px;display:flex;gap:24px;font-variant-numeric:tabular-nums;color:#d9e6dc}
+.stats b{font:800 26px Fraunces,serif;color:var(--ink);margin-right:6px}
+#board{position:relative;max-width:980px;margin:12px auto 0;height:calc(var(--w)*6.6);touch-action:manipulation}
+.slot{position:absolute;width:var(--w);height:calc(var(--w)*1.4);border-radius:calc(var(--w)*.09);border:2px solid #ffffff33;display:grid;place-items:center;color:#ffffff40;font:800 calc(var(--w)*.5) Fraunces,serif}
+.card{position:absolute;width:var(--w);height:calc(var(--w)*1.4);border-radius:calc(var(--w)*.09);background:#fbf8f1;box-shadow:0 1px 2px #0006,0 4px 10px #0003;cursor:pointer;transition:left var(--t,.16s) ease,top var(--t,.16s) ease;color:var(--blk);user-select:none}
+.card.r{color:var(--red)}
+.card i{position:absolute;left:7%;top:3%;font:700 calc(var(--w)*.24)/1 Fraunces,serif;font-style:normal;text-align:center}
+.card i small{display:block;font-size:.8em}
+.card u{position:absolute;inset:auto 0 10% 0;text-align:center;text-decoration:none;font-size:calc(var(--w)*.62);line-height:1}
+.card.back{background:repeating-linear-gradient(45deg,#7d1022 0 6px,#931a2e 6px 12px);border:3px solid #fbf8f1}
+.card.back *{display:none}
+.card.hint{box-shadow:0 0 0 3px var(--gold),0 4px 10px #0005}
+#msg{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);background:#111c;backdrop-filter:blur(6px);padding:22px 30px;border-radius:18px;text-align:center;font:800 30px/1.2 Fraunces,serif;display:none;z-index:999}
+#msg small{display:block;font:400 16px Inter,sans-serif;margin-top:6px;color:#dfe}
+footer{max-width:980px;margin:0 auto;padding:6px 16px 24px;font-size:13px;color:#cfe0d4}
+@media(prefers-reduced-motion:reduce){.card{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Solitaire <span>éclair</span></h1>
+  <div class="bar">
+    <button id="nw">Nouvelle partie</button>
+    <button id="un">Annuler</button>
+    <button id="au" class="go">Terminer en auto</button>
+  </div>
+</header>
+<div class="stats"><span><b id="tm">0,0</b>s</span><span><b id="mv">0</b>coups</span><span><b id="fd">0</b>/ 52 rangées</span></div>
+<div id="board"></div>
+<div id="msg"></div>
+<footer>Clique une carte pour la jouer à la meilleure place, clique la pioche pour tirer. Chaque donne est vérifiée gagnable avant d'être distribuée.</footer>
+<script>
+// Klondike draw-1 engine + solver. Card id: suit*13 + rank-1, suits h d s c.
+(function (root) {
+  const rank = c => c % 13 + 1, suit = c => Math.floor(c / 13), red = c => suit(c) < 2;
+
+  function rng(seed) {
+    return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  }
+
+  function deal(seed) {
+    const r = rng(seed), d = [...Array(52).keys()];
+    for (let i = 51; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [d[i], d[j]] = [d[j], d[i]]; }
+    const tab = [];
+    let k = 0;
+    for (let i = 0; i < 7; i++) { const col = d.slice(k, k + i + 1); k += i + 1; tab.push({ dn: col.slice(0, -1), up: col.slice(-1) }); }
+    return { tab, f: [0, 0, 0, 0], stock: d.slice(k), waste: [] };
+  }
+
+  const clone = s => ({ tab: s.tab.map(c => ({ dn: c.dn.slice(), up: c.up.slice() })), f: s.f.slice(), stock: s.stock.slice(), waste: s.waste.slice() });
+  const fitsF = (c, f) => f[suit(c)] === rank(c) - 1;
+  function fitsT(c, col) {
+    if (!col.up.length) return !col.dn.length && rank(c) === 13;
+    const t = col.up[col.up.length - 1];
+    return rank(t) === rank(c) + 1 && red(t) !== red(c);
+  }
+  const won = s => s.f[0] + s.f[1] + s.f[2] + s.f[3] === 52;
+
+  function moves(s) {
+    const out = [], { tab, f, stock, waste } = s;
+    const w = waste[waste.length - 1];
+    if (w !== undefined && fitsF(w, f)) out.push([0, ['wf']]);
+    tab.forEach((col, i) => {
+      const t = col.up[col.up.length - 1];
+      if (t !== undefined && fitsF(t, f)) out.push([col.up.length === 1 && col.dn.length ? 1 : 2, ['tf', i]]);
+    });
+    tab.forEach((col, i) => {
+      col.up.forEach((c, j) => {
+        if (j === 0 && !col.dn.length && rank(c) === 13) return;
+        let pr;
+        if (j > 0) { if (!fitsF(col.up[j - 1], f)) return; pr = 3; }
+        else pr = col.dn.length ? 1 : 4;
+        for (let k = 0; k < 7; k++) {
+          if (k === i || !fitsT(c, tab[k])) continue;
+          const empty = !tab[k].up.length;
+          if (empty && j === 0 && !col.dn.length) continue;
+          out.push([pr - col.dn.length * 0.1, ['tt', i, j, k]]);
+          if (empty) break;
+        }
+      });
+    });
+    if (w !== undefined) for (let k = 0; k < 7; k++) if (fitsT(w, tab[k])) { out.push([5, ['wt', k]]); if (!tab[k].up.length) break; }
+    for (let su = 0; su < 4; su++) if (f[su] > 2) {
+      const c = su * 13 + f[su] - 1;
+      for (let k = 0; k < 7; k++) if (tab[k].up.length && fitsT(c, tab[k])) out.push([20, ['ft', su, k]]);
+    }
+    if (stock.length) out.push([10, ['d']]); else if (waste.length) out.push([11, ['r']]);
+    out.sort((a, b) => a[0] - b[0]);
+    return out.map(x => x[1]);
+  }
+
+  function apply(s0, m) {
+    const s = clone(s0), t = m[0];
+    const flip = col => { if (!col.up.length && col.dn.length) col.up.push(col.dn.pop()); };
+    if (t === 'wf') { const c = s.waste.pop(); s.f[suit(c)]++; }
+    else if (t === 'tf') { const col = s.tab[m[1]], c = col.up.pop(); flip(col); s.f[suit(c)]++; }
+    else if (t === 'tt') { const col = s.tab[m[1]], seq = col.up.splice(m[2]); flip(col); s.tab[m[3]].up.push(...seq); }
+    else if (t === 'wt') s.tab[m[1]].up.push(s.waste.pop());
+    else if (t === 'ft') { const su = m[1]; s.tab[m[2]].up.push(su * 13 + s.f[su] - 1); s.f[su]--; }
+    else if (t === 'd') s.waste.push(s.stock.pop());
+    else if (t === 'r') { s.stock = s.waste.reverse(); s.waste = []; }
+    return s;
+  }
+
+  const key = s => s.tab.map(c => c.dn.join(',') + '|' + c.up.join(',')).sort().join(';') + '#' + s.f.join(',') + '#' + s.stock.join(',') + '#' + s.waste.join(',');
+
+  function solve(start, limit = 400000) {
+    const seen = new Set([key(start)]), path = [], stack = [[start, moves(start), 0]];
+    let n = 0;
+    while (stack.length) {
+      const top = stack[stack.length - 1], [s, ms] = top;
+      if (won(s)) return path;
+      if (top[2] >= ms.length) { stack.pop(); path.pop(); continue; }
+      const m = ms[top[2]++], ns = apply(s, m), k = key(ns);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      if (++n > limit) return null;
+      path.push(m);
+      stack.push([ns, moves(ns), 0]);
+    }
+    return null;
+  }
+
+  root.Klondike = { rank, suit, red, deal, clone, apply, moves, solve, fitsF, fitsT, won };
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<script>
+{
+const K = window.Klondike, B = document.getElementById('board'), $ = id => document.getElementById(id);
+const SU = ['♥', '♦', '♠', '♣'], RK = ['A','2','3','4','5','6','7','8','9','10','V','D','R'];
+let S, seed, hist = [], moves = 0, t0 = 0, timer = 0, auto = false, done = false;
+const els = [];
+for (let c = 0; c < 52; c++) {
+  const e = document.createElement('div');
+  e.className = 'card' + (K.red(c) ? ' r' : '');
+  e.innerHTML = `<i>${RK[c % 13]}<small>${SU[K.suit(c)]}</small></i><u>${SU[K.suit(c)]}</u>`;
+  e.onclick = () => clickCard(c);
+  els.push(e);
+}
+const slots = [];
+for (let i = 0; i < 12; i++) { const s = document.createElement('div'); s.className = 'slot'; B.append(s); slots.push(s); }
+els.forEach(e => B.append(e));
+slots[11].onclick = () => play(['d']);
+
+function W() { return els[0].getBoundingClientRect().width || 80; }
+function render() {
+  const w = W(), h = w * 1.4, g = (B.clientWidth - 7 * w) / 6, x = i => i * (w + g), ty = h + w * 0.35;
+  const avail = B.clientHeight - ty - h;
+  for (let i = 0; i < 4; i++) { Object.assign(slots[i].style, { left: x(i) + 'px', top: 0 }); slots[i].textContent = SU[i]; }
+  for (let i = 0; i < 7; i++) Object.assign(slots[4 + i].style, { left: x(i) + 'px', top: ty + 'px' }), slots[4 + i].textContent = 'R';
+  Object.assign(slots[11].style, { left: x(6) + 'px', top: 0 }); slots[11].textContent = '↻';
+  let z = 1;
+  const put = (c, l, t, face) => { const e = els[c]; e.style.left = l + 'px'; e.style.top = t + 'px'; e.style.zIndex = z++; e.classList.toggle('back', !face); };
+  for (let su = 0; su < 4; su++) for (let r = 0; r < 13; r++) { const c = su * 13 + r; if (r < S.f[su]) put(c, x(su), 0, true); }
+  S.stock.forEach(c => put(c, x(6), 0, false));
+  const wl = S.waste.length;
+  S.waste.forEach((c, i) => put(c, x(5) - Math.min(2, wl - 1 - i) * w * 0.28, 0, true));
+  S.tab.forEach((col, i) => {
+    let dn = w * 0.16, up = w * 0.34;
+    const need = col.dn.length * dn + Math.max(0, col.up.length - 1) * up;
+    if (need > avail) { const k = avail / need; dn *= k; up *= k; }
+    let y = ty;
+    col.dn.forEach(c => { put(c, x(i), y, false); y += dn; });
+    col.up.forEach(c => { put(c, x(i), y, true); y += up; });
+  });
+  const f = S.f.reduce((a, b) => a + b, 0);
+  $('mv').textContent = moves; $('fd').textContent = f;
+  $('un').disabled = !hist.length || auto; $('au').disabled = auto || done;
+  if (f === 52 && !done) win();
+}
+function tick() { $('tm').textContent = ((performance.now() - t0) / 1000).toFixed(1).replace('.', ','); }
+function startClock() { if (!timer) { t0 = performance.now(); timer = setInterval(tick, 50); } }
+function stopClock() { if (timer) { tick(); clearInterval(timer); timer = 0; } }
+function play(m, rec = true) {
+  if (done) return;
+  if (m[0] === 'd' && !S.stock.length) m = ['r'];
+  if (m[0] === 'r' && !S.waste.length) return;
+  startClock();
+  if (rec) hist.push(S);
+  S = K.apply(S, m); moves++; render();
+}
+function clickCard(c) {
+  if (auto || done) return;
+  if (S.stock.includes(c)) return play(['d']);
+  const legal = K.moves(S);
+  const w = S.waste[S.waste.length - 1];
+  let pick = null;
+  if (c === w) pick = legal.find(m => m[0] === 'wf') || legal.find(m => m[0] === 'wt');
+  const fs = K.suit(c);
+  if (!pick && S.f[fs] === K.rank(c)) pick = legal.find(m => m[0] === 'ft' && m[1] === fs);
+  for (let i = 0; !pick && i < 7; i++) {
+    const j = S.tab[i].up.indexOf(c);
+    if (j < 0) continue;
+    if (j === S.tab[i].up.length - 1 && K.fitsF(c, S.f)) pick = ['tf', i];
+    else for (let k = 0; k < 7 && !pick; k++) if (k !== i && K.fitsT(c, S.tab[k]) && !(j === 0 && !S.tab[i].dn.length && !S.tab[k].up.length)) pick = ['tt', i, j, k];
+  }
+  if (pick) play(pick);
+  else { els[c].animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'none' }], { duration: 180 }); }
+}
+function win() {
+  done = true; stopClock(); auto = false;
+  $('msg').innerHTML = `Partie gagnée<small>${$('tm').textContent} s · ${moves} coups</small>`;
+  $('msg').style.display = 'block';
+  render();
+}
+function newGame(s) {
+  stopClock(); done = false; auto = false; hist = []; moves = 0; $('tm').textContent = '0,0'; $('msg').style.display = 'none';
+  seed = s ?? (Math.random() * 1e9 | 0);
+  while (!K.solve(K.deal(seed), 5000)) seed++;
+  S = K.deal(seed);
+  B.style.setProperty('--t', '.16s');
+  render();
+}
+async function autoPlay() {
+  if (auto || done) return;
+  const path = K.solve(S, 60000);
+  if (!path) { $('msg').innerHTML = 'Plus de solution<small>Annule quelques coups ou relance une partie.</small>'; $('msg').style.display = 'block'; setTimeout(() => $('msg').style.display = 'none', 1800); return; }
+  auto = true; B.style.setProperty('--t', '.07s'); render();
+  for (const m of path) { if (!auto) break; play(m); await new Promise(r => setTimeout(r, m[0] === 'd' || m[0] === 'r' ? 25 : 60)); }
+  auto = false; B.style.setProperty('--t', '.16s'); render();
+}
+$('nw').onclick = () => newGame();
+$('au').onclick = autoPlay;
+$('un').onclick = () => { if (hist.length && !auto && !done) { S = hist.pop(); moves++; render(); } };
+new ResizeObserver(() => S && render()).observe(B);
+const h = window.claude?.hot;
+h?.snapshot?.(() => ({ seed, S, moves, done }));
+const start = d => { if (d && d.S) { seed = d.seed; S = d.S; moves = d.moves || 0; done = !!d.done; render(); } else newGame(); };
+h?.ready ? h.ready(start) : start(h?.data ?? {});
+}
+</script>
+</body>
+</html>
